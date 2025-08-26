@@ -102,6 +102,7 @@
     const sendBtn = document.getElementById("send-btn");
     const resetBtn = document.getElementById("reset");
 
+    // Return the created message element so we can append extras (like a link)
     function bubble(text, who) {
       const row = document.createElement("div");
       row.className = "row " + who;
@@ -111,6 +112,7 @@
       row.appendChild(msg);
       chat.appendChild(row);
       chat.scrollTop = chat.scrollHeight;
+      return msg; // <-- allow caller to append children
     }
 
     async function send() {
@@ -129,7 +131,22 @@
           body: JSON.stringify({ message: text })
         });
         const data = await res.json();
-        bubble(data.response || "No response", "bot");
+
+        // Create the bot bubble first
+        const msgEl = bubble(data.response || "No response", "bot");
+
+        // If backend provided a download URL, append a plain link (no style changes)
+        if (data.download_url) {
+          const br = document.createElement("br");
+          const a = document.createElement("a");
+          a.href = data.download_url;
+          a.target = "_blank";
+          a.rel = "noopener";
+          a.textContent = "Download chat as PDF";
+          msgEl.appendChild(br);
+          msgEl.appendChild(a);
+          chat.scrollTop = chat.scrollHeight;
+        }
       } catch (e) {
         bubble("Error: Could not reach server.", "bot");
       } finally {
