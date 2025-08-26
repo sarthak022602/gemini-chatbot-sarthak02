@@ -440,6 +440,27 @@ def _render_history_to_pdf(history):
     buf.seek(0)
     return buf
 
+@app.post("/chat")
+def chat():
+    data = request.get_json(force=True)
+    user_message = data.get("message", "").strip()
+
+    # 🔹 Intercept download requests
+    lowered = user_message.lower()
+    triggers = [
+        "download my chat", "download my chats",
+        "export my chat", "export my chats",
+        "save my chat", "save my chats",
+        "download conversation", "export conversation"
+    ]
+    if any(t in lowered for t in triggers):
+        return jsonify({
+            "response": "Here’s your download link for this chat session.",
+            "download_url": "/history/pdf"
+        }), 200
+
+    # --- your existing /chat logic continues below ---
+
 @app.before_request
 def maybe_intercept_download_request():
     # Only intercept the chat POST endpoint
@@ -540,26 +561,6 @@ def history_pdf():
         download_name="chat_transcript.pdf",
         mimetype="application/pdf"
     )
-@app.post("/chat")
-def chat():
-    data = request.get_json(force=True)
-    user_message = data.get("message", "").strip()
-
-    # 🔹 Intercept download requests
-    lowered = user_message.lower()
-    triggers = [
-        "download my chat", "download my chats",
-        "export my chat", "export my chats",
-        "save my chat", "save my chats",
-        "download conversation", "export conversation"
-    ]
-    if any(t in lowered for t in triggers):
-        return jsonify({
-            "response": "Here’s your download link for this chat session.",
-            "download_url": "/history/pdf"
-        }), 200
-
-    # --- your existing /chat logic continues below ---
 
 
 if __name__ == "__main__":
