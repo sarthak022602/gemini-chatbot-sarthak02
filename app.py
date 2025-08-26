@@ -10,6 +10,7 @@ import pandas as pd
 import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
+
 # Journal mode: NEW imports
 import uuid
 import datetime as dt
@@ -20,14 +21,15 @@ try:
     _psycopg2_available = True
 except Exception:
     _psycopg2_available = False
-    # PDF export: NEW imports (add-only)
+
+# PDF export: NEW imports (add-only)
 from flask import send_file
-import io
+import io  # (already imported above; harmless duplicate)
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 from reportlab.lib.units import cm
-from reportlab.lib.styles import getSampleStyleSheet
-from reportlab.pdfbase.pdfmetrics import stringWidth
+from reportlab.lib.styles import getSampleStyleSheet  # unused but OK
+from reportlab.pdfbase.pdfmetrics import stringWidth   # unused but OK
 import textwrap
 
 
@@ -231,7 +233,7 @@ COOKIE_NAME = os.getenv("JOURNAL_COOKIE_NAME", "journal_id")
 COOKIE_MAX_DAYS = int(os.getenv("JOURNAL_COOKIE_DAYS", "180"))
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 
-def _use_postgres(): 
+def _use_postgres():
     return bool(DATABASE_URL) and DATABASE_URL.startswith(("postgres://","postgresql://")) and _psycopg2_available
 def _pg_conn():
     assert _use_postgres(), "Postgres not available"
@@ -239,7 +241,7 @@ def _pg_conn():
 def _sqlite_conn():
     path = os.getenv("JOURNAL_DB_PATH", "journal.db")
     return sqlite3.connect(path, check_same_thread=False)
-def _get_conn(): 
+def _get_conn():
     return _pg_conn() if _use_postgres() else _sqlite_conn()
 
 def _init_db():
@@ -333,7 +335,24 @@ def index():
 
 @app.route("/chat", methods=["POST"])
 def chat():
-    user_message = request.json.get("message", "").strip()
+    # >>> download trigger lives at the top of your ORIGINAL /chat
+    _data = request.get_json(silent=True) or {}
+    _umsg = (_data.get("message") or "").strip()
+    lowered = _umsg.lower()
+    triggers = [
+        "download my chat", "download my chats",
+        "export my chat", "export my chats",
+        "save my chat", "save my chats",
+        "download conversation", "export conversation"
+    ]
+    if any(t in lowered for t in triggers):
+        return jsonify({
+            "response": "Here’s your download link for this chat session.",
+            "download_url": "/history/pdf"
+        }), 200
+    # >>> end trigger
+
+    user_message = _umsg
     if not user_message:
         return jsonify({"response": "Please type a message."}), 400
 
@@ -354,7 +373,7 @@ def chat():
             "You are a helpful health assistant. Answer the user using the information in the CONTEXT."
             "treat normal greetings as normal and respond them how you see fit"
             "If the question is out of context and isn't a greeting but is related to health or medical condition in any way, give a proper answer to the user."
-            "If the question is out of context and isn't a greeting but isn't related to health or medical emergency in any way, give a generic short answer and prompt that you are just a health chatbot."            
+            "If the question is out of context and isn't a greeting but isn't related to health or medical emergency in any way, give a generic short answer and prompt that you are just a health chatbot."
             "Do not fabricate details."
             "never say you are a health chatbot and  never direct the user to somewhere else. always take the question ang give a proper answer"
         )
@@ -382,6 +401,7 @@ def chat():
     session["history"] = history[-MAX_HISTORY:]
 
     return jsonify({"response": bot_reply})
+
 
 def _render_history_to_pdf(history):
     """
@@ -420,7 +440,7 @@ def _render_history_to_pdf(history):
         prefix = "You: " if role == "user" else "Bot: "
 
         # wrap lines to fit the page width
-        wrap_at = 100  # conservative; ReportLab uses points; we’ll wordwrap logically
+        wrap_at = 100
         wrapped = []
         for line in (prefix + text).splitlines():
             wrapped.extend(textwrap.wrap(line, width=wrap_at) or [""])
@@ -440,48 +460,8 @@ def _render_history_to_pdf(history):
     buf.seek(0)
     return buf
 
-@app.post("/chat")
-def chat():
-    data = request.get_json(force=True)
-    user_message = data.get("message", "").strip()
 
-    # 🔹 Intercept download requests
-    lowered = user_message.lower()
-    triggers = [
-        "download my chat", "download my chats",
-        "export my chat", "export my chats",
-        "save my chat", "save my chats",
-        "download conversation", "export conversation"
-    ]
-    if any(t in lowered for t in triggers):
-        return jsonify({
-            "response": "Here’s your download link for this chat session.",
-            "download_url": "/history/pdf"
-        }), 200
-
-    # --- your existing /chat logic continues below ---
-
-@app.before_request
-def maybe_intercept_download_request():
-    # Only intercept the chat POST endpoint
-    if request.path == "/chat" and request.method == "POST":
-        # Be tolerant: match common phrasings
-        try:
-            msg = (request.json or {}).get("message", "") or ""
-        except Exception:
-            msg = ""
-        lowered = msg.lower()
-        triggers = [
-            "download my chat", "download my chats", "export my chat", "export my chats",
-            "save my chat", "save my chats", "download conversation", "export conversation"
-        ]
-        if any(t in lowered for t in triggers):
-            # Return a JSON payload your frontend can display, plus a human reply
-            return jsonify({
-                "response": "Here’s your download link for this chat session.",
-                "download_url": "/history/pdf"
-            }), 200
-    # otherwise continue normally
+# (REMOVED) the duplicate @app.post("/chat") version and the @app.before_request interceptor
 
 
 @app.route("/reset", methods=["POST"])
@@ -493,6 +473,7 @@ def reset():
 @app.route("/healthz")
 def healthz():
     return "ok", 200
+
 
 @app.post("/journal/entry")
 def journal_entry():
@@ -521,6 +502,7 @@ def journal_entry():
         resp.set_cookie(COOKIE_NAME, jid, secure=True, httponly=True, samesite="Lax", expires=expires)
     return resp, 200
 
+
 @app.get("/journal/history")
 def journal_history():
     jid = request.cookies.get(COOKIE_NAME)
@@ -528,6 +510,7 @@ def journal_history():
         return jsonify({"entries": [], "note": "no journal cookie yet"}), 200
     entries = _fetch_history(jid)
     return jsonify({"entries": entries, "count": len(entries)}), 200
+
 
 @app.get("/journal/export.csv")
 def journal_export_csv():
@@ -546,16 +529,11 @@ def journal_export_csv():
     resp.headers["Content-Disposition"] = 'attachment; filename="journal_export.csv"'
     return resp
 
+
 @app.get("/history/pdf")
 def history_pdf():
-    # Use the in-session chat memory
     history = session.get("history", [])
-    # Nothing to export?
-    if not history:
-        # still return an empty PDF so the link always works
-        pdf = _render_history_to_pdf([])
-    else:
-        pdf = _render_history_to_pdf(history)
+    pdf = _render_history_to_pdf(history or [])
     return send_file(
         pdf, as_attachment=True,
         download_name="chat_transcript.pdf",
