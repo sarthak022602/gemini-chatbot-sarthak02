@@ -41,7 +41,7 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
 
 # Session + memory
 SECRET_KEY = os.getenv("SECRET_KEY", "change-me-in-production")
-MAX_HISTORY = int(os.getenv("MAX_HISTORY", "10"))  # total messages kept (user+bot), 10 ~= last 5 exchanges
+MAX_HISTORY = int(os.getenv("MAX_HISTORY", "100"))  # total messages kept (user+bot), 10 ~= last 5 exchanges
 
 # Retrieval settings
 K = int(os.getenv("K", "3"))  # how many top items to include as context
