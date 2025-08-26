@@ -10,6 +10,16 @@ import pandas as pd
 import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
+# Journal mode: NEW imports
+import uuid
+import datetime as dt
+import csv, io, sqlite3
+from urllib.parse import urlparse
+try:
+    import psycopg2
+    _psycopg2_available = True
+except Exception:
+    _psycopg2_available = False
 
 # =========================
 # Configuration (env vars)
@@ -206,6 +216,102 @@ def retrieve_top_k(query: str, k: int) -> List[Tuple[int, float]]:
     idxs = sims.argsort()[::-1][:k]
     return [(int(i), float(sims[i])) for i in idxs]
 
+# Journal mode: DB helpers
+COOKIE_NAME = os.getenv("JOURNAL_COOKIE_NAME", "journal_id")
+COOKIE_MAX_DAYS = int(os.getenv("JOURNAL_COOKIE_DAYS", "180"))
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+
+def _use_postgres(): 
+    return bool(DATABASE_URL) and DATABASE_URL.startswith(("postgres://","postgresql://")) and _psycopg2_available
+def _pg_conn():
+    assert _use_postgres(), "Postgres not available"
+    return psycopg2.connect(DATABASE_URL, sslmode="require")
+def _sqlite_conn():
+    path = os.getenv("JOURNAL_DB_PATH", "journal.db")
+    return sqlite3.connect(path, check_same_thread=False)
+def _get_conn(): 
+    return _pg_conn() if _use_postgres() else _sqlite_conn()
+
+def _init_db():
+    conn = _get_conn()
+    try:
+        cur = conn.cursor()
+        if _use_postgres():
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS journal_entries(
+                  id SERIAL PRIMARY KEY,
+                  journal_id TEXT NOT NULL,
+                  mood INTEGER NOT NULL CHECK (mood BETWEEN 1 AND 5),
+                  emotions TEXT DEFAULT '',
+                  note TEXT DEFAULT '',
+                  ts TIMESTAMPTZ NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_journal_entries_jid_ts ON journal_entries (journal_id, ts);
+            """)
+        else:
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS journal_entries(
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  journal_id TEXT NOT NULL,
+                  mood INTEGER NOT NULL CHECK (mood BETWEEN 1 AND 5),
+                  emotions TEXT DEFAULT '',
+                  note TEXT DEFAULT '',
+                  ts TEXT NOT NULL
+                );
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_jid_ts ON journal_entries (journal_id, ts);")
+        conn.commit()
+    finally:
+        try: cur.close()
+        except: pass
+        conn.close()
+_init_db()
+
+def _now_utc(): return dt.datetime.utcnow().replace(tzinfo=dt.timezone.utc)
+def _insert_entry(jid, mood, emotions_csv, note):
+    conn = _get_conn()
+    try:
+        cur = conn.cursor()
+        if _use_postgres():
+            cur.execute("INSERT INTO journal_entries (journal_id,mood,emotions,note,ts) VALUES (%s,%s,%s,%s,%s);",
+                        (jid, mood, emotions_csv, note, _now_utc()))
+        else:
+            cur.execute("INSERT INTO journal_entries (journal_id,mood,emotions,note,ts) VALUES (?,?,?,?,?);",
+                        (jid, mood, emotions_csv, note, _now_utc().isoformat()))
+        conn.commit()
+    finally:
+        try: cur.close()
+        except: pass
+        conn.close()
+
+def _fetch_history(jid, limit=365):
+    conn = _get_conn(); rows=[]
+    try:
+        cur = conn.cursor()
+        if _use_postgres():
+            cur.execute("SELECT mood,emotions,note,ts FROM journal_entries WHERE journal_id=%s ORDER BY ts ASC LIMIT %s;",
+                        (jid, limit))
+        else:
+            cur.execute("SELECT mood,emotions,note,ts FROM journal_entries WHERE journal_id=? ORDER BY ts ASC LIMIT ?;",
+                        (jid, limit))
+        for r in cur.fetchall():
+            mood, emotions, note, ts = r
+            rows.append({"mood": int(mood), "emotions": emotions or "", "note": note or "",
+                         "ts": (ts.isoformat() if hasattr(ts, "isoformat") else str(ts))})
+    finally:
+        try: cur.close()
+        except: pass
+        conn.close()
+    return rows
+
+def _get_or_make_journal_id():
+    jid = request.cookies.get(COOKIE_NAME)
+    new_cookie = False
+    if not jid:
+        jid = uuid.uuid4().hex
+        new_cookie = True
+    return jid, new_cookie
+
 
 # =========================
 # Routes
@@ -277,6 +383,59 @@ def reset():
 @app.route("/healthz")
 def healthz():
     return "ok", 200
+
+@app.post("/journal/entry")
+def journal_entry():
+    payload = request.get_json(silent=True) or {}
+    try:
+        mood = int(payload.get("mood", 0))
+    except Exception:
+        return jsonify({"error": "mood must be an integer 1–5"}), 400
+    if mood < 1 or mood > 5:
+        return jsonify({"error": "mood must be between 1 and 5"}), 400
+
+    emotions = payload.get("emotions", [])
+    if isinstance(emotions, list):
+        emotions_csv = ",".join([str(e).strip() for e in emotions if str(e).strip()])
+    else:
+        emotions_csv = str(emotions or "").strip()
+
+    note = str(payload.get("note", "")).strip()[:2000]
+
+    jid, need_cookie = _get_or_make_journal_id()
+    _insert_entry(jid, mood, emotions_csv, note)
+
+    resp = jsonify({"ok": True, "journal_id": jid})
+    if need_cookie:
+        expires = dt.datetime.utcnow() + dt.timedelta(days=COOKIE_MAX_DAYS)
+        resp.set_cookie(COOKIE_NAME, jid, secure=True, httponly=True, samesite="Lax", expires=expires)
+    return resp, 200
+
+@app.get("/journal/history")
+def journal_history():
+    jid = request.cookies.get(COOKIE_NAME)
+    if not jid:
+        return jsonify({"entries": [], "note": "no journal cookie yet"}), 200
+    entries = _fetch_history(jid)
+    return jsonify({"entries": entries, "count": len(entries)}), 200
+
+@app.get("/journal/export.csv")
+def journal_export_csv():
+    jid = request.cookies.get(COOKIE_NAME)
+    if not jid:
+        return jsonify({"error": "no journal cookie yet"}), 400
+    entries = _fetch_history(jid, limit=10000)
+    buf = io.StringIO(); w = csv.writer(buf)
+    w.writerow(["timestamp","mood","emotions","note"])
+    for e in entries:
+        w.writerow([e["ts"], e["mood"], e["emotions"], e["note"]])
+    out = buf.getvalue().encode("utf-8")
+    from flask import make_response
+    resp = make_response(out)
+    resp.headers["Content-Type"] = "text/csv; charset=utf-8"
+    resp.headers["Content-Disposition"] = 'attachment; filename="journal_export.csv"'
+    return resp
+
 
 
 if __name__ == "__main__":
