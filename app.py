@@ -440,6 +440,28 @@ def _render_history_to_pdf(history):
     buf.seek(0)
     return buf
 
+@app.before_request
+def maybe_intercept_download_request():
+    # Only intercept the chat POST endpoint
+    if request.path == "/chat" and request.method == "POST":
+        # Be tolerant: match common phrasings
+        try:
+            msg = (request.json or {}).get("message", "") or ""
+        except Exception:
+            msg = ""
+        lowered = msg.lower()
+        triggers = [
+            "download my chat", "download my chats", "export my chat", "export my chats",
+            "save my chat", "save my chats", "download conversation", "export conversation"
+        ]
+        if any(t in lowered for t in triggers):
+            # Return a JSON payload your frontend can display, plus a human reply
+            return jsonify({
+                "response": "Here’s your download link for this chat session.",
+                "download_url": "/history/pdf"
+            }), 200
+    # otherwise continue normally
+
 
 @app.route("/reset", methods=["POST"])
 def reset():
@@ -518,28 +540,6 @@ def history_pdf():
         download_name="chat_transcript.pdf",
         mimetype="application/pdf"
     )
-@app.before_request
-def maybe_intercept_download_request():
-    # Only intercept the chat POST endpoint
-    if request.path == "/chat" and request.method == "POST":
-        # Be tolerant: match common phrasings
-        try:
-            msg = (request.json or {}).get("message", "") or ""
-        except Exception:
-            msg = ""
-        lowered = msg.lower()
-        triggers = [
-            "download my chat", "download my chats", "export my chat", "export my chats",
-            "save my chat", "save my chats", "download conversation", "export conversation"
-        ]
-        if any(t in lowered for t in triggers):
-            # Return a JSON payload your frontend can display, plus a human reply
-            return jsonify({
-                "response": "Here’s your download link for this chat session.",
-                "download_url": "/history/pdf"
-            }), 200
-    # otherwise continue normally
-
 
 
 if __name__ == "__main__":
