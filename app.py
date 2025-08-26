@@ -11,7 +11,7 @@ import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
-# Journal mode: NEW imports
+
 import uuid
 import datetime as dt
 import csv, io, sqlite3
@@ -22,20 +22,19 @@ try:
 except Exception:
     _psycopg2_available = False
 
-# PDF export: NEW imports (add-only)
+
 from flask import send_file
-import io  # (already imported above; harmless duplicate)
+import io  
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 from reportlab.lib.units import cm
-from reportlab.lib.styles import getSampleStyleSheet  # unused but OK
-from reportlab.pdfbase.pdfmetrics import stringWidth   # unused but OK
+from reportlab.lib.styles import getSampleStyleSheet  
+from reportlab.pdfbase.pdfmetrics import stringWidth  
 import textwrap
 
 
 # =========================
 # Configuration (env vars)
-# =========================
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
 
@@ -43,32 +42,25 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
 SECRET_KEY = os.getenv("SECRET_KEY", "change-me-in-production")
 MAX_HISTORY = int(os.getenv("MAX_HISTORY", "100"))  # total messages kept (user+bot), 10 ~= last 5 exchanges
 
-# Retrieval settings
-K = int(os.getenv("K", "3"))  # how many top items to include as context
-MIN_SIM = float(os.getenv("MIN_SIM", "0.05"))  # similarity threshold (0.00–1.00)
+K = int(os.getenv("K", "3"))  
+MIN_SIM = float(os.getenv("MIN_SIM", "0.05"))  
 FALLBACK_PREFIX = os.getenv(
     "FALLBACK_PREFIX",
     "This question isn’t covered by the provided data, but here’s an answer from Gemini:"
 )
 
-# Dataset locations
-# Use DATA_GLOB to load multiple CSVs (e.g., data/*.csv), or DATA_PATH for a single file (csv or json).
 DATA_GLOB = os.getenv("DATA_GLOB", "*.csv")
-DATA_PATH = os.getenv("DATA_PATH", "")  # if set, takes priority over DATA_GLOB
+DATA_PATH = os.getenv("DATA_PATH", "")  
 
-# Optional explicit CSV column hinting
-CSV_Q_COL = os.getenv("CSV_Q_COL", "")  # e.g., "question"
-CSV_A_COL = os.getenv("CSV_A_COL", "")  # e.g., "answer"
+CSV_Q_COL = os.getenv("CSV_Q_COL", "")  
+CSV_A_COL = os.getenv("CSV_A_COL", "") 
 
-# Validate key
 if not GEMINI_API_KEY:
     raise RuntimeError("GEMINI_API_KEY is not set. Run: heroku config:set GEMINI_API_KEY=...")
 
-# Flask app
 app = Flask(__name__)
 app.secret_key = SECRET_KEY
 
-# Configure Gemini
 genai.configure(api_key=GEMINI_API_KEY)
 model = genai.GenerativeModel(GEMINI_MODEL)
 
@@ -81,7 +73,6 @@ _display_blobs: List[str] = []
 
 # =========================
 # Helpers: dataset shaping
-# =========================
 def _item_to_text_blob(item: Dict) -> str:
     """Build a searchable text blob from many possible schemas."""
     if isinstance(item, dict):
@@ -162,7 +153,6 @@ def load_dataset():
     items: List[Dict] = []
 
     if DATA_PATH:
-        # Single file mode
         p = DATA_PATH
         if p.lower().endswith(".json"):
             try:
@@ -182,7 +172,6 @@ def load_dataset():
         else:
             print(f"[WARN] Unsupported DATA_PATH extension: {p}")
     else:
-        # Multi-file CSV mode
         paths = sorted(glob.glob(DATA_GLOB))
         if not paths:
             print(f"[INFO] No CSV files matched {DATA_GLOB}. Running pure Gemini mode.")
@@ -210,13 +199,11 @@ def load_dataset():
         _vectorizer, _matrix = None, None
         print("[INFO] No dataset items loaded; fallback to pure Gemini.")
 
-# Build index on startup
 load_dataset()
 
 
 # =========================
 # Retrieval + chat helpers
-# =========================
 def retrieve_top_k(query: str, k: int) -> List[Tuple[int, float]]:
     """Return [(row_index, similarity), ...] for the top-k matches."""
     if not query or _vectorizer is None or _matrix is None:
@@ -228,7 +215,6 @@ def retrieve_top_k(query: str, k: int) -> List[Tuple[int, float]]:
     idxs = sims.argsort()[::-1][:k]
     return [(int(i), float(sims[i])) for i in idxs]
 
-# Journal mode: DB helpers
 COOKIE_NAME = os.getenv("JOURNAL_COOKIE_NAME", "journal_id")
 COOKIE_MAX_DAYS = int(os.getenv("JOURNAL_COOKIE_DAYS", "180"))
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
@@ -327,7 +313,6 @@ def _get_or_make_journal_id():
 
 # =========================
 # Routes
-# =========================
 @app.route("/")
 def index():
     return render_template("index.html")
@@ -335,13 +320,12 @@ def index():
 
 @app.route("/chat", methods=["POST"])
 def chat():
-    # >>> download trigger lives at the top of your ORIGINAL /chat
     _data = request.get_json(silent=True) or {}
     _umsg = (_data.get("message") or "").strip()
     lowered = _umsg.lower()
     triggers = [
-        "download my chat", "download my chats",
-        "export my chat", "export my chats",
+        "download my chat", "download my chats", "download this chat",
+        "export my chat", "export my chats", "save this chat"
         "save my chat", "save my chats",
         "download conversation", "export conversation"
     ]
@@ -350,22 +334,18 @@ def chat():
             "response": "Here’s your download link for this chat session.",
             "download_url": "/history/pdf"
         }), 200
-    # >>> end trigger
 
     user_message = _umsg
     if not user_message:
         return jsonify({"response": "Please type a message."}), 400
 
-    # Short-term history from session
     history = session.get("history", [])
 
-    # Retrieve relevant context from dataset
-    pairs = retrieve_top_k(user_message, K)  # [(idx, sim), ...]
+    pairs = retrieve_top_k(user_message, K)
     valid_pairs = [(i, s) for (i, s) in pairs if s >= MIN_SIM]
     use_dataset = len(valid_pairs) > 0
 
     if use_dataset:
-        # Build CONTEXT from valid matches
         context_blocks = [_display_blobs[idx] for idx, _ in valid_pairs]
         context_text = "\n\n---\n\n".join([b for b in context_blocks if b.strip()])
 
@@ -386,7 +366,6 @@ def chat():
         except Exception as e:
             bot_reply = f"Error: {e}"
     else:
-        # Fallback to open Gemini answer (still keep memory)
         try:
             chat_session = model.start_chat(history=history)
             response = chat_session.send_message(user_message)
@@ -395,7 +374,6 @@ def chat():
             gen_reply = f"Error: {e}"
         bot_reply = f"{gen_reply}"
 
-    # Update session history (trim to last N messages)
     history.append({"role": "user", "parts": [user_message]})
     history.append({"role": "model", "parts": [bot_reply]})
     session["history"] = history[-MAX_HISTORY:]
@@ -417,7 +395,6 @@ def _render_history_to_pdf(history):
     bottom_margin = 2.0 * cm
     max_width = width - left_margin - right_margin
 
-    # basic styling
     line_height = 14
     y = height - top_margin
     title = "Chat Transcript"
@@ -425,13 +402,11 @@ def _render_history_to_pdf(history):
     c.drawString(left_margin, y, title)
     y -= 20
 
-    # timestamp
     import datetime as _dt
     c.setFont("Helvetica", 9)
     c.drawString(left_margin, y, f"Generated: {_dt.datetime.utcnow().isoformat()}Z")
     y -= 16
 
-    # content
     c.setFont("Helvetica", 11)
     for item in history:
         role = item.get("role", "model")
@@ -439,13 +414,11 @@ def _render_history_to_pdf(history):
         text = str(parts[0]) if parts else ""
         prefix = "You: " if role == "user" else "Bot: "
 
-        # wrap lines to fit the page width
         wrap_at = 100
         wrapped = []
         for line in (prefix + text).splitlines():
             wrapped.extend(textwrap.wrap(line, width=wrap_at) or [""])
 
-        # add role block with spacing
         for line in wrapped:
             if y <= bottom_margin + line_height:
                 c.showPage()
@@ -453,15 +426,13 @@ def _render_history_to_pdf(history):
                 c.setFont("Helvetica", 11)
             c.drawString(left_margin, y, line)
             y -= line_height
-        y -= 6  # extra gap between messages
+        y -= 6 
 
     c.showPage()
     c.save()
     buf.seek(0)
     return buf
 
-
-# (REMOVED) the duplicate @app.post("/chat") version and the @app.before_request interceptor
 
 
 @app.route("/reset", methods=["POST"])
@@ -542,5 +513,4 @@ def history_pdf():
 
 
 if __name__ == "__main__":
-    # For local debugging; Heroku will use gunicorn via Procfile
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
