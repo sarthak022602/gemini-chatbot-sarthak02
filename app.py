@@ -20,6 +20,16 @@ try:
     _psycopg2_available = True
 except Exception:
     _psycopg2_available = False
+    # PDF export: NEW imports (add-only)
+from flask import send_file
+import io
+from reportlab.lib.pagesizes import A4
+from reportlab.pdfgen import canvas
+from reportlab.lib.units import cm
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.pdfbase.pdfmetrics import stringWidth
+import textwrap
+
 
 # =========================
 # Configuration (env vars)
@@ -373,6 +383,63 @@ def chat():
 
     return jsonify({"response": bot_reply})
 
+def _render_history_to_pdf(history):
+    """
+    history: list of {"role": "user"|"model", "parts": [text]}
+    returns: BytesIO of a generated PDF
+    """
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    width, height = A4
+    left_margin = 2.0 * cm
+    right_margin = 2.0 * cm
+    top_margin = 2.0 * cm
+    bottom_margin = 2.0 * cm
+    max_width = width - left_margin - right_margin
+
+    # basic styling
+    line_height = 14
+    y = height - top_margin
+    title = "Chat Transcript"
+    c.setFont("Helvetica-Bold", 14)
+    c.drawString(left_margin, y, title)
+    y -= 20
+
+    # timestamp
+    import datetime as _dt
+    c.setFont("Helvetica", 9)
+    c.drawString(left_margin, y, f"Generated: {_dt.datetime.utcnow().isoformat()}Z")
+    y -= 16
+
+    # content
+    c.setFont("Helvetica", 11)
+    for item in history:
+        role = item.get("role", "model")
+        parts = item.get("parts", [])
+        text = str(parts[0]) if parts else ""
+        prefix = "You: " if role == "user" else "Bot: "
+
+        # wrap lines to fit the page width
+        wrap_at = 100  # conservative; ReportLab uses points; we’ll wordwrap logically
+        wrapped = []
+        for line in (prefix + text).splitlines():
+            wrapped.extend(textwrap.wrap(line, width=wrap_at) or [""])
+
+        # add role block with spacing
+        for line in wrapped:
+            if y <= bottom_margin + line_height:
+                c.showPage()
+                y = height - top_margin
+                c.setFont("Helvetica", 11)
+            c.drawString(left_margin, y, line)
+            y -= line_height
+        y -= 6  # extra gap between messages
+
+    c.showPage()
+    c.save()
+    buf.seek(0)
+    return buf
+
 
 @app.route("/reset", methods=["POST"])
 def reset():
@@ -435,6 +502,43 @@ def journal_export_csv():
     resp.headers["Content-Type"] = "text/csv; charset=utf-8"
     resp.headers["Content-Disposition"] = 'attachment; filename="journal_export.csv"'
     return resp
+
+@app.get("/history/pdf")
+def history_pdf():
+    # Use the in-session chat memory
+    history = session.get("history", [])
+    # Nothing to export?
+    if not history:
+        # still return an empty PDF so the link always works
+        pdf = _render_history_to_pdf([])
+    else:
+        pdf = _render_history_to_pdf(history)
+    return send_file(
+        pdf, as_attachment=True,
+        download_name="chat_transcript.pdf",
+        mimetype="application/pdf"
+    )
+@app.before_request
+def maybe_intercept_download_request():
+    # Only intercept the chat POST endpoint
+    if request.path == "/chat" and request.method == "POST":
+        # Be tolerant: match common phrasings
+        try:
+            msg = (request.json or {}).get("message", "") or ""
+        except Exception:
+            msg = ""
+        lowered = msg.lower()
+        triggers = [
+            "download my chat", "download my chats", "export my chat", "export my chats",
+            "save my chat", "save my chats", "download conversation", "export conversation"
+        ]
+        if any(t in lowered for t in triggers):
+            # Return a JSON payload your frontend can display, plus a human reply
+            return jsonify({
+                "response": "Here’s your download link for this chat session.",
+                "download_url": "/history/pdf"
+            }), 200
+    # otherwise continue normally
 
 
 
